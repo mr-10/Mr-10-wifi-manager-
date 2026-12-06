@@ -1,0 +1,197 @@
+[
+  {
+    "id": "mercusys_mwlogin",
+    "name": "Mercusys (mwlogin.net)",
+    "vendor": "Mercusys",
+    "baseUrl": "https://mwlogin.net",
+    "loginPath": "/webpages/login.html",
+    "postLoginPath": "/webpages/index.html?t=fd808fd1",
+    "sessionToken": "fd808fd1",
+    "allowSelfSignedLocalHttps": true,
+    "bindDetectedGateway": true,
+    "buttons": [
+      {
+        "id": "btn_devices",
+        "sectionKey": "devices",
+        "label": "Devices",
+        "iconKey": "users",
+        "swatchKey": "clay",
+        "method": "GET",
+        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1",
+        "headers": {
+          "Accept": "application/json, text/html, */*"
+        },
+        "body": "",
+        "authType": "COOKIE",
+        "confirmRequired": false,
+        "resultStyle": "SILENT",
+        "timeoutSeconds": 8,
+        "toggleable": false,
+        "isToggledOn": true,
+        "order": 0
+      },
+      {
+        "id": "btn_blacklist",
+        "sectionKey": "blacklist",
+        "label": "Blacklist",
+        "iconKey": "shield-ban",
+        "swatchKey": "danger",
+        "method": "POST",
+        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#accessControl",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"action\":\"list_blocked\"}",
+        "authType": "COOKIE",
+        "confirmRequired": false,
+        "resultStyle": "TOAST",
+        "timeoutSeconds": 8,
+        "toggleable": false,
+        "isToggledOn": false,
+        "order": 1
+      },
+      {
+        "id": "btn_internet",
+        "sectionKey": "internet",
+        "label": "Internet",
+        "iconKey": "globe",
+        "swatchKey": "ocean",
+        "method": "GET",
+        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#internetBasic",
+        "headers": {
+          "Accept": "application/json, text/html, */*"
+        },
+        "body": "",
+        "authType": "COOKIE",
+        "confirmRequired": false,
+        "resultStyle": "SILENT",
+        "timeoutSeconds": 8,
+        "toggleable": false,
+        "isToggledOn": true,
+        "order": 2
+      },
+      {
+        "id": "btn_wireless",
+        "sectionKey": "wireless",
+        "label": "Wireless",
+        "iconKey": "wifi",
+        "swatchKey": "sage",
+        "method": "POST",
+        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#wirelessBasic",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"band\":\"dual\",\"broadcast\":true}",
+        "authType": "COOKIE",
+        "confirmRequired": true,
+        "resultStyle": "TOAST",
+        "timeoutSeconds": 8,
+        "toggleable": true,
+        "isToggledOn": true,
+        "order": 3
+      },
+      {
+        "id": "btn_parent_control",
+        "sectionKey": "parent_control",
+        "label": "Parent Control",
+        "iconKey": "clock",
+        "swatchKey": "dusk",
+        "method": "POST",
+        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#parentalControls",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"pauseAt\":\"21:30\",\"resumeAt\":\"07:00\",\"safeSearch\":true}",
+        "authType": "COOKIE",
+        "confirmRequired": false,
+        "resultStyle": "TOAST",
+        "timeoutSeconds": 8,
+        "toggleable": true,
+        "isToggledOn": false,
+        "order": 4
+      }
+    ]
+  },
+  {
+    "id": "tplink_local",
+    "name": "TP-Link Archer",
+    "vendor": "TP-Link",
+    "baseUrl": "http://192.168.0.1",
+    "loginPath": "/webpages/login.html",
+    "postLoginPath": "/webpages/index.html",
+    "sessionToken": "",
+    "allowSelfSignedLocalHttps": true,
+    "bindDetectedGateway": true,
+    "buttons": [
+      {
+        "id": "tp_devices",
+        "sectionKey": "devices",
+        "label": "Devices",
+        "iconKey": "users",
+        "swatchKey": "clay",
+        "method": "GET",
+        "endpoint": "/webpages/index.html#networkMap",
+        "headers": {},
+        "body": "",
+        "authType": "COOKIE",
+        "confirmRequired": false,
+        "resultStyle": "SILENT",
+        "timeoutSeconds": 8,
+        "toggleable": false,
+        "isToggledOn": true,
+        "order": 0
+      },
+      {
+        "id": "tp_wireless",
+        "sectionKey": "wireless",
+        "label": "Wireless",
+        "iconKey": "wifi",
+        "swatchKey": "sage",
+        "method": "POST",
+        "endpoint": "/webpages/index.html#wirelessBasic",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"enable\":true}",
+        "authType": "COOKIE",
+        "confirmRequired": true,
+        "resultStyle": "TOAST",
+        "timeoutSeconds": 8,
+        "toggleable": true,
+        "isToggledOn": true,
+        "order": 1
+      }
+    ]
+  },
+  {
+    "id": "generic_gateway",
+    "name": "Local Gateway",
+    "vendor": "Generic",
+    "baseUrl": "http://192.168.1.1",
+    "loginPath": "/",
+    "postLoginPath": "/",
+    "sessionToken": "",
+    "allowSelfSignedLocalHttps": true,
+    "bindDetectedGateway": true,
+    "buttons": [
+      {
+        "id": "gen_status",
+        "sectionKey": "internet",
+        "label": "Status",
+        "iconKey": "activity",
+        "swatchKey": "ocean",
+        "method": "GET",
+        "endpoint": "/",
+        "headers": {},
+        "body": "",
+        "authType": "COOKIE",
+        "confirmRequired": false,
+        "resultStyle": "DIALOG",
+        "timeoutSeconds": 8,
+        "toggleable": false,
+        "isToggledOn": false,
+        "order": 0
+      }
+    ]
+  }
+]

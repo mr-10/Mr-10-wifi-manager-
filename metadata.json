@@ -1,0 +1,6 @@
+{
+  "name": "Mr. 10 WiFi",
+  "description": "Warm, editorial native Wi-Fi router manager with session capture, gateway auto-detection, and customizable control tiles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

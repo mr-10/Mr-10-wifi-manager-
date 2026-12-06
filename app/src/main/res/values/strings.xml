@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">Mr. 10 WiFi</string>
+    <string name="app_tagline">Calm local router control</string>
+    <string name="version_label">Mr. 10 WiFi v1.0.0</string>
+
+    <!-- Permissions -->
+    <string name="perm_title">Inspect your Wi-Fi gateway</string>
+    <string name="perm_body">Mr. 10 WiFi reads your active Wi-Fi connection to automatically detect your router\'s gateway address (such as 192.168.1.1) and keep all traffic strictly on your local network.</string>
+    <string name="perm_grant">Allow Wi-Fi check</string>
+    <string name="perm_skip">Enter gateway manually</string>
+
+    <!-- Top bar & navigation -->
+    <string name="action_sync">Sync</string>
+    <string name="action_theme_toggle">Switch theme</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_more">More options</string>
+    <string name="action_controls">Controls</string>
+    <string name="action_back">Back</string>
+
+    <!-- Error & empty states -->
+    <string name="err_unreachable_title">I can\'t reach your router</string>
+    <string name="err_unreachable_check_1">1. Confirm your phone is joined to the router\'s Wi-Fi network.</string>
+    <string name="err_unreachable_check_2">2. Verify the gateway IP or mwlogin.net address in Settings.</string>
+    <string name="err_unreachable_check_3">3. Enable self-signed local HTTPS if your router uses a local cert.</string>
+    <string name="err_wifi_disconnected">Connect to your router\'s Wi-Fi to continue.</string>
+    <string name="err_session_ended">Your session ended. Let\'s log in again.</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_change_url">Change URL</string>
+    <string name="action_open_wifi_settings">Open Wi-Fi settings</string>
+    <string name="action_go_to_login">Go to login</string>
+    <string name="still_working">Still working…</string>
+
+    <!-- Biometric Lock -->
+    <string name="lock_title">Mr. 10 WiFi is locked</string>
+    <string name="lock_subtitle">Verify your identity to access router sessions and controls.</string>
+    <string name="lock_unlock">Unlock</string>
+</resources>
