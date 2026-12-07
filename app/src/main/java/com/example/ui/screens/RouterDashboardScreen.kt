@@ -111,6 +111,7 @@ fun RouterDashboardScreen(
     onOpenControls: () -> Unit,
     onGoToLogin: () -> Unit,
     onRedetectGateway: () -> Unit,
+    onSwitchToMercusys: () -> Unit,
     onRequestWifiPermission: () -> Unit,
     onBlockDevice: (RouterClientDevice) -> Unit,
     onAddMac: (String, String) -> Unit,
@@ -118,7 +119,7 @@ fun RouterDashboardScreen(
     onSaveInternet: (InternetStatusConfig) -> Unit,
     onSaveWireless: (WirelessConfig) -> Unit,
     onSaveParentControl: (ParentControlConfig) -> Unit,
-    onDismissResultDialog: () -> Unit
+    onOpenWifiSettings: () -> Unit
 ) {
     val colors = LocalMr10Colors.current
     val reduceMotion = LocalReduceMotion.current
@@ -328,6 +329,30 @@ fun RouterDashboardScreen(
                         }
                     }
 
+                    uiState.subnetMismatchWarning?.let { warning ->
+                        Surface(
+                            color = colors.warningSoft,
+                            shape = RoundedCornerShape(Radii.tile),
+                            border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(Spacing.lg),
+                                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                            ) {
+                                Text("Wrong router subnet", style = Mr10Type.Section, color = colors.text)
+                                Text(warning, style = Mr10Type.Caption, color = colors.textMuted)
+                                if (uiState.activeProfileId != "mercusys_mwlogin" &&
+                                    uiState.profiles.any { it.id == "mercusys_mwlogin" }
+                                ) {
+                                    TextButton(onClick = onSwitchToMercusys) {
+                                        Text("Switch to Mercusys (mwlogin.net)", color = colors.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Contextual friendly error states
                     when (uiState.connectionHealth) {
                         ConnectionHealth.UNREACHABLE -> {
@@ -388,9 +413,7 @@ fun RouterDashboardScreen(
                                         Spacer(modifier = Modifier.width(Spacing.sm))
                                         Text(stringResource(R.string.err_wifi_disconnected), style = Mr10Type.Body, color = colors.text)
                                     }
-                                    TextButton(onClick = {
-                                        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                                    }) {
+                                    TextButton(onClick = onOpenWifiSettings) {
                                         Text(stringResource(R.string.action_open_wifi_settings), color = colors.accent)
                                     }
                                 }
@@ -463,9 +486,10 @@ fun RouterDashboardScreen(
                     val resolvedEndpoint = LocalNetworkPolicy.resolveEndpointUrl(
                         rawEndpoint = sectionButton?.endpoint ?: uiState.activeProfile.postLoginPath,
                         profileBaseUrl = uiState.activeProfile.baseUrl,
-                        detectedGatewayBaseUrl = effectiveBaseUrl,
+                        detectedGatewayBaseUrl = uiState.gatewayInfo.gatewayIp?.let { "http://$it" },
                         bindDetectedGateway = uiState.activeProfile.bindDetectedGateway,
-                        sessionToken = uiState.session.token.ifBlank { uiState.activeProfile.sessionToken }
+                        sessionToken = uiState.session.token,
+                        hasManualBaseUrl = uiState.activeProfile.hasManualBaseUrl
                     )
 
                     when (uiState.activeSection) {
@@ -521,38 +545,6 @@ fun RouterDashboardScreen(
                 )
             }
         }
-    }
-
-    // Optional Dialog result inspector when ResultStyle == DIALOG
-    uiState.resultDialogContent?.let { (title, res) ->
-        AlertDialog(
-            onDismissRequest = onDismissResultDialog,
-            containerColor = colors.surface,
-            shape = RoundedCornerShape(Radii.tile),
-            title = { Text(title, style = Mr10Type.Title, color = colors.text) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    Text(
-                        text = if (res.success) "HTTP ${res.statusCode} · ${res.durationMs}ms" else (res.errorMessage ?: "Request failed"),
-                        style = Mr10Type.Section,
-                        color = if (res.success) colors.success else colors.danger
-                    )
-                    Text(res.endpointUsed, style = Mr10Type.Code, color = colors.accent)
-                    if (res.responseBody.isNotBlank()) {
-                        Text(res.responseBody.take(1000), style = Mr10Type.Code, color = colors.textMuted)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = onDismissResultDialog,
-                    shape = RoundedCornerShape(Radii.pill),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent)
-                ) {
-                    Text("Close")
-                }
-            }
-        )
     }
 }
 

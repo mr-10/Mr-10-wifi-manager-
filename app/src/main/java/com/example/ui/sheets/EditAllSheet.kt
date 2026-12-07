@@ -312,6 +312,16 @@ fun EditAllSheet(
             ) {
                 Text("Bulk Timeout", style = Mr10Type.Body, color = colors.text)
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (bulkTimeout != null) {
+                        OutlinedButton(
+                            onClick = { bulkTimeout = null },
+                            shape = RoundedCornerShape(Radii.pill),
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.padding(end = Spacing.xs)
+                        ) {
+                            Text("Reset", color = colors.textMuted, style = Mr10Type.Caption)
+                        }
+                    }
                     IconButton(onClick = { bulkTimeout = ((bulkTimeout ?: 8) - 1).coerceAtLeast(2) }) {
                         Icon(Icons.Rounded.Remove, contentDescription = "Decrease bulk timeout")
                     }
@@ -326,17 +336,20 @@ fun EditAllSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Confirm all targeted", style = Mr10Type.Body, color = colors.text)
-                Switch(
-                    checked = bulkConfirm == true,
-                    onCheckedChange = { bulkConfirm = it },
-                    colors = SwitchDefaults.colors(checkedTrackColor = colors.accent)
-                )
+            Text("Confirm before running (Targeted)", style = Mr10Type.Section, color = colors.text)
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                listOf(null to "Unchanged", true to "Require", false to "Skip").forEach { (value, label) ->
+                    FilterChip(
+                        selected = bulkConfirm == value,
+                        onClick = { bulkConfirm = value },
+                        label = { Text(label) },
+                        shape = RoundedCornerShape(Radii.pill),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.accentSoft,
+                            selectedLabelColor = colors.onAccentSoft
+                        )
+                    )
+                }
             }
 
             Text("Bulk Result Style", style = Mr10Type.Section, color = colors.text)

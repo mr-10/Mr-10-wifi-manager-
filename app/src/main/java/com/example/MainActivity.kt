@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -11,7 +12,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.app.ActivityCompat
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -27,15 +27,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,12 +47,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -118,6 +126,70 @@ private fun Mr10WifiRoot(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Track background transitions to re-lock when Biometric App lock is ON
+    var wentToBackground by remember { mutableStateOf(false) }
+    var suppressNextBackgroundLock by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (!activity.isChangingConfigurations && !suppressNextBackgroundLock) {
+                        wentToBackground = true
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (wentToBackground) {
+                        wentToBackground = false
+                        viewModel.lockForBiometricIfEnabled()
+                    }
+                    suppressNextBackgroundLock = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    var biometricErrorMessage by remember { mutableStateOf<String?>(null) }
+    val deviceCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            biometricErrorMessage = null
+            viewModel.unlockBiometric()
+        } else {
+            biometricErrorMessage = "Device authentication canceled. Tap Unlock to try again."
+        }
+    }
+
+    val triggerBiometricOrPinPrompt = remember(activity) {
+        {
+            biometricErrorMessage = null
+            BiometricLockHelper.promptUnlock(
+                activity = activity,
+                onSuccess = {
+                    biometricErrorMessage = null
+                    viewModel.unlockBiometric()
+                },
+                onCancelOrError = { msg ->
+                    biometricErrorMessage = msg
+                },
+                onNeedDeviceCredentialFallback = {
+                    val intent = BiometricLockHelper.createConfirmDeviceCredentialIntent(activity)
+                    if (intent != null) {
+                        suppressNextBackgroundLock = true
+                        deviceCredentialLauncher.launch(intent)
+                    } else {
+                        biometricErrorMessage = "No biometrics or device PIN configured. Set a screen lock in Android Settings."
+                    }
+                }
+            )
+        }
+    }
 
     Crossfade(
         targetState = uiState.isSplashVisible,
@@ -131,16 +203,12 @@ private fun Mr10WifiRoot(
             SplashScreen(onFinished = { viewModel.dismissSplash() })
         } else if (uiState.isBiometricLocked) {
             BiometricLockScreen(
-                onUnlockAttempt = {
-                    if (BiometricLockHelper.canAuthenticate(activity)) {
-                        BiometricLockHelper.promptUnlock(
-                            activity = activity,
-                            onSuccess = { viewModel.unlockBiometric() },
-                            onError = { /* user can retry via Unlock button */ }
-                        )
-                    } else {
-                        viewModel.unlockBiometric()
-                    }
+                errorMessage = biometricErrorMessage,
+                hasDeviceSecurity = BiometricLockHelper.canAuthenticate(activity),
+                onUnlockAttempt = triggerBiometricOrPinPrompt,
+                onOpenSecuritySettings = {
+                    suppressNextBackgroundLock = true
+                    activity.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
                 }
             )
         } else {
@@ -159,8 +227,12 @@ private fun Mr10WifiRoot(
             }
 
             // Handle snackbar messages including 6s Undo for EditAll
-            LaunchedEffect(uiState.snackbarMessage, uiState.undoButtonsBackup) {
+            LaunchedEffect(uiState.snackbarMessage, uiState.undoButtonsBackup, activeSheet) {
                 val msg = uiState.snackbarMessage ?: return@LaunchedEffect
+                if (activeSheet == ActiveSheet.ControlPanel) {
+                    // Displayed inline inside ControlPanelSheet so it isn't covered by the ModalBottomSheet window
+                    return@LaunchedEffect
+                }
                 val hasUndo = uiState.undoButtonsBackup != null
                 if (hasUndo) {
                     val result = snackbarHostState.showSnackbar(
@@ -215,13 +287,23 @@ private fun Mr10WifiRoot(
                         onWebViewSessionCaptured = { url, u, p ->
                             viewModel.captureWebViewSession(url, u, p)
                         },
+                        onVerifyLocalSslCert = { host, cert ->
+                            viewModel.verifyLocalWebViewCert(host, cert)
+                        },
                         onRedetectGateway = { viewModel.redetectGateway() },
+                        onSwitchToMercusys = { viewModel.selectProfile("mercusys_mwlogin") },
                         onRequestWifiPermission = { viewModel.requestPermissionPrompt() },
-                        onToggleRememberCredentials = { remember ->
-                            viewModel.updateSettings { it.copy(rememberCredentials = remember) }
+                        onToggleRememberCredentials = { rememberCreds ->
+                            viewModel.updateSettings { it.copy(rememberCredentials = rememberCreds) }
                         },
                         onContinueOfflinePreview = { viewModel.enterOfflinePreviewSession() },
-                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
+                        onOpenSettings = {
+                            navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                        },
+                        onOpenWifiSettings = {
+                            suppressNextBackgroundLock = true
+                            activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                        }
                     )
                 }
 
@@ -233,7 +315,9 @@ private fun Mr10WifiRoot(
                         onSelectSection = { viewModel.selectSection(it) },
                         onSync = { viewModel.syncActiveSection() },
                         onToggleTheme = { viewModel.togglePaperInkTheme() },
-                        onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                        onOpenSettings = {
+                            navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
+                        },
                         onOpenControls = { activeSheet = ActiveSheet.ControlPanel },
                         onGoToLogin = {
                             viewModel.signOutSession()
@@ -242,6 +326,7 @@ private fun Mr10WifiRoot(
                             }
                         },
                         onRedetectGateway = { viewModel.redetectGateway() },
+                        onSwitchToMercusys = { viewModel.selectProfile("mercusys_mwlogin") },
                         onRequestWifiPermission = { viewModel.requestPermissionPrompt() },
                         onBlockDevice = { viewModel.blockDevice(it) },
                         onAddMac = { mac, label -> viewModel.addBlockedMac(mac, label) },
@@ -249,7 +334,10 @@ private fun Mr10WifiRoot(
                         onSaveInternet = { viewModel.saveInternetConfig(it) },
                         onSaveWireless = { viewModel.saveWirelessConfig(it) },
                         onSaveParentControl = { viewModel.saveParentControlConfig(it) },
-                        onDismissResultDialog = { viewModel.dismissResultDialog() }
+                        onOpenWifiSettings = {
+                            suppressNextBackgroundLock = true
+                            activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                        }
                     )
                 }
 
@@ -257,10 +345,15 @@ private fun Mr10WifiRoot(
                     SettingsScreen(
                         uiState = uiState,
                         effectiveBaseUrl = viewModel.getEffectiveBaseUrl(),
+                        snackbarHostState = snackbarHostState,
                         canUseBiometrics = BiometricLockHelper.canAuthenticate(activity),
                         onBack = { navController.popBackStack() },
                         onRedetectGateway = { viewModel.redetectGateway() },
                         onRequestWifiPermission = { viewModel.requestPermissionPrompt() },
+                        onSaveConnectionPaths = { base, login, post ->
+                            viewModel.saveConnectionPaths(base, login, post)
+                        },
+                        onUseDetectedGateway = { viewModel.useDetectedGatewayAsProfileUrl() },
                         onUpdateProfile = { viewModel.updateActiveProfile(it) },
                         onSelectProfile = { viewModel.selectProfile(it) },
                         onAddProfile = { n, u, v -> viewModel.addProfile(n, u, v) },
@@ -268,6 +361,7 @@ private fun Mr10WifiRoot(
                         onOpenEditAll = { activeSheet = ActiveSheet.EditAll(returnToControlPanel = false) },
                         onExportJson = { viewModel.exportProfilesJson() },
                         onImportJson = { viewModel.importProfilesJson(it) },
+                        onNotifyMessage = { viewModel.showMessage(it) },
                         onResetButtons = { viewModel.resetButtonsToDefaults() },
                         onSetThemeMode = { viewModel.setThemeMode(it) },
                         onSetAccentPreset = { viewModel.setAccentPreset(it) },
@@ -284,6 +378,7 @@ private fun Mr10WifiRoot(
                         onToggleRememberCredentials = { enabled ->
                             viewModel.updateSettings { it.copy(rememberCredentials = enabled) }
                         },
+                        onClearPinnedCerts = { viewModel.clearPinnedCertificates() },
                         onClearAllData = {
                             viewModel.clearAllSessionAndData()
                             navController.navigate(ROUTE_LOGIN) {
@@ -312,10 +407,12 @@ private fun Mr10WifiRoot(
                 PermissionPromptDialog(
                     isPermanentlyDenied = isPermanentlyDenied,
                     onRequestPermissions = { permissions ->
+                        suppressNextBackgroundLock = true
                         viewModel.dismissPermissionDialog()
                         permissionLauncher.launch(permissions)
                     },
                     onOpenAppSettings = {
+                        suppressNextBackgroundLock = true
                         viewModel.dismissPermissionDialog()
                         activity.startActivity(
                             Intent(
@@ -336,6 +433,7 @@ private fun Mr10WifiRoot(
                         uiState = uiState,
                         effectiveBaseUrl = viewModel.getEffectiveBaseUrl(),
                         onDismiss = { activeSheet = ActiveSheet.None },
+                        onDismissToast = { viewModel.consumeSnackbar() },
                         onSelectProfile = { viewModel.selectProfile(it) },
                         onExecuteButton = { btn ->
                             viewModel.executeControlButton(btn)
@@ -351,7 +449,7 @@ private fun Mr10WifiRoot(
                         },
                         onOpenSettings = {
                             activeSheet = ActiveSheet.None
-                            navController.navigate(ROUTE_SETTINGS)
+                            navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
                         }
                     )
                 }
@@ -391,18 +489,59 @@ private fun Mr10WifiRoot(
                     )
                 }
             }
+
+            // Render ResultStyle.DIALOG above sheets so Local Gateway Status and custom DIALOG actions stay visible
+            uiState.resultDialogContent?.let { (title, res) ->
+                val colors = LocalMr10Colors.current
+                AlertDialog(
+                    onDismissRequest = { viewModel.dismissResultDialog() },
+                    containerColor = colors.surface,
+                    shape = RoundedCornerShape(Radii.tile),
+                    title = { Text(title, style = Mr10Type.Title, color = colors.text) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                            Text(
+                                text = if (res.success) "HTTP ${res.statusCode} · ${res.durationMs}ms" else (res.errorMessage ?: "Request failed"),
+                                style = Mr10Type.Section,
+                                color = if (res.success) colors.success else colors.danger
+                            )
+                            Text(res.endpointUsed, style = Mr10Type.Code, color = colors.accent)
+                            if (res.responseBody.isNotBlank()) {
+                                Text(res.responseBody.take(1000), style = Mr10Type.Code, color = colors.textMuted)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { viewModel.dismissResultDialog() },
+                            shape = RoundedCornerShape(Radii.pill),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent)
+                        ) {
+                            Text("Close")
+                        }
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun BiometricLockScreen(
-    onUnlockAttempt: () -> Unit
+    errorMessage: String?,
+    hasDeviceSecurity: Boolean,
+    onUnlockAttempt: () -> Unit,
+    onOpenSecuritySettings: () -> Unit
 ) {
     val colors = LocalMr10Colors.current
+    val isWindowFocused = LocalWindowInfo.current.isWindowFocused
+    var autoPrompted by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        onUnlockAttempt()
+    LaunchedEffect(isWindowFocused) {
+        if (isWindowFocused && !autoPrompted) {
+            autoPrompted = true
+            onUnlockAttempt()
+        }
     }
 
     Box(
@@ -429,13 +568,23 @@ private fun BiometricLockScreen(
             Text(
                 text = stringResource(R.string.lock_title),
                 style = Mr10Type.Display,
-                color = colors.text
+                color = colors.text,
+                textAlign = TextAlign.Center
             )
             Text(
                 text = stringResource(R.string.lock_subtitle),
                 style = Mr10Type.Body,
-                color = colors.textMuted
+                color = colors.textMuted,
+                textAlign = TextAlign.Center
             )
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    style = Mr10Type.Caption,
+                    color = colors.danger,
+                    textAlign = TextAlign.Center
+                )
+            }
             Spacer(modifier = Modifier.height(Spacing.sm))
             Button(
                 onClick = onUnlockAttempt,
@@ -455,6 +604,15 @@ private fun BiometricLockScreen(
                 )
                 Spacer(modifier = Modifier.size(Spacing.sm))
                 Text(stringResource(R.string.lock_unlock))
+            }
+            if (!hasDeviceSecurity) {
+                OutlinedButton(
+                    onClick = onOpenSecuritySettings,
+                    shape = RoundedCornerShape(Radii.pill),
+                    border = BorderStroke(1.dp, colors.border)
+                ) {
+                    Text("Set Device Lock in Settings", color = colors.text)
+                }
             }
         }
     }

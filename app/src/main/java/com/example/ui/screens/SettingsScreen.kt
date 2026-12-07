@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +44,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -76,10 +80,13 @@ import com.example.ui.theme.Spacing
 fun SettingsScreen(
     uiState: RouterUiState,
     effectiveBaseUrl: String,
+    snackbarHostState: SnackbarHostState,
     canUseBiometrics: Boolean,
     onBack: () -> Unit,
     onRedetectGateway: () -> Unit,
     onRequestWifiPermission: () -> Unit,
+    onSaveConnectionPaths: (baseUrl: String, loginPath: String, postLoginPath: String) -> Unit,
+    onUseDetectedGateway: () -> Unit,
     onUpdateProfile: (RouterProfile) -> Unit,
     onSelectProfile: (String) -> Unit,
     onAddProfile: (name: String, baseUrl: String, vendor: String) -> Unit,
@@ -87,6 +94,7 @@ fun SettingsScreen(
     onOpenEditAll: () -> Unit,
     onExportJson: () -> String,
     onImportJson: (String) -> Boolean,
+    onNotifyMessage: (String) -> Unit,
     onResetButtons: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAccentPreset: (AccentPreset) -> Unit,
@@ -95,6 +103,7 @@ fun SettingsScreen(
     onToggleReduceMotion: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleRememberCredentials: (Boolean) -> Unit,
+    onClearPinnedCerts: () -> Unit,
     onClearAllData: () -> Unit
 ) {
     val colors = LocalMr10Colors.current
@@ -111,6 +120,7 @@ fun SettingsScreen(
 
     Scaffold(
         containerColor = colors.bg,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             Surface(
                 color = colors.surface,
@@ -160,12 +170,58 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(Spacing.lg)
             ) {
                 // 1. Connection
-                SettingsGroupCard(title = "Connection") {
+                SettingsGroupCard(title = "Connection Target") {
                     Text(
-                        text = "Detected gateway: ${uiState.gatewayInfo.gatewayIp ?: "None"} · Active: $effectiveBaseUrl",
+                        text = "Detected gateway: ${uiState.gatewayInfo.gatewayIp ?: "None"} · Effective target: $effectiveBaseUrl",
                         style = Mr10Type.Code,
                         color = colors.accent
                     )
+                    if (profile.hasManualBaseUrl) {
+                        Text(
+                            text = "Using manual Profile Base URL (${profile.baseUrl}).",
+                            style = Mr10Type.Caption,
+                            color = colors.textMuted
+                        )
+                    }
+                    uiState.subnetMismatchWarning?.let { warning ->
+                        Surface(
+                            color = colors.warningSoft,
+                            shape = RoundedCornerShape(Radii.input),
+                            border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(Spacing.md),
+                                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = colors.warning,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(Spacing.xs))
+                                    Text("Subnet mismatch", style = Mr10Type.Section, color = colors.text)
+                                }
+                                Text(warning, style = Mr10Type.Caption, color = colors.textMuted)
+                                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                                    if (uiState.activeProfileId != "mercusys_mwlogin" &&
+                                        uiState.profiles.any { it.id == "mercusys_mwlogin" }
+                                    ) {
+                                        TextButton(onClick = { onSelectProfile("mercusys_mwlogin") }) {
+                                            Text("Use Mercusys (mwlogin.net)", color = colors.accent)
+                                        }
+                                    }
+                                    if (uiState.gatewayInfo.gatewayIp != null) {
+                                        TextButton(onClick = onUseDetectedGateway) {
+                                            Text("Use ${uiState.gatewayInfo.gatewayIp}", color = colors.accent)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     OutlinedButton(
                         onClick = onRedetectGateway,
                         shape = RoundedCornerShape(Radii.pill),
@@ -187,11 +243,13 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = baseUrlDraft,
                         onValueChange = { baseUrlDraft = it },
-                        label = { Text("Profile Base URL") },
+                        label = { Text("Profile Base URL / Gateway") },
                         textStyle = Mr10Type.Code,
                         singleLine = true,
                         shape = RoundedCornerShape(Radii.input),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_base_url_input")
                     )
                     OutlinedTextField(
                         value = loginPathDraft,
@@ -200,7 +258,9 @@ fun SettingsScreen(
                         textStyle = Mr10Type.Code,
                         singleLine = true,
                         shape = RoundedCornerShape(Radii.input),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_login_path_input")
                     )
                     OutlinedTextField(
                         value = postLoginPathDraft,
@@ -209,38 +269,41 @@ fun SettingsScreen(
                         textStyle = Mr10Type.Code,
                         singleLine = true,
                         shape = RoundedCornerShape(Radii.input),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_post_login_path_input")
                     )
                     Button(
                         onClick = {
-                            onUpdateProfile(
-                                profile.copy(
-                                    baseUrl = baseUrlDraft.trim(),
-                                    loginPath = loginPathDraft.trim(),
-                                    postLoginPath = postLoginPathDraft.trim()
-                                )
-                            )
+                            onSaveConnectionPaths(baseUrlDraft, loginPathDraft, postLoginPathDraft)
                         },
                         shape = RoundedCornerShape(Radii.pill),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent)
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        modifier = Modifier.testTag("settings_save_connection_paths_button")
                     ) {
                         Text("Save Connection Paths")
                     }
                     SettingsSwitchRow(
                         title = "Self-signed local HTTPS",
-                        subtitle = "Allow local router certs for mwlogin.net & RFC1918 IPs",
+                        subtitle = "Trust-on-first-use SHA-256 pinning for mwlogin.net & RFC1918 IPs",
                         checked = profile.allowSelfSignedLocalHttps,
                         onCheckedChange = {
                             onUpdateProfile(profile.copy(allowSelfSignedLocalHttps = it))
-                        }
+                        },
+                        testTag = "settings_self_signed_https_switch"
                     )
                     SettingsSwitchRow(
                         title = "Bind detected gateway IP",
-                        subtitle = "Route mwlogin.net calls through detected DHCP gateway",
+                        subtitle = if (profile.hasManualBaseUrl) {
+                            "Manual Profile Base URL takes priority; switch back to https://mwlogin.net to auto-bind"
+                        } else {
+                            "Route mwlogin.net calls through detected DHCP gateway"
+                        },
                         checked = profile.bindDetectedGateway,
                         onCheckedChange = {
                             onUpdateProfile(profile.copy(bindDetectedGateway = it))
-                        }
+                        },
+                        testTag = "settings_bind_gateway_switch"
                     )
                 }
 
@@ -253,7 +316,9 @@ fun SettingsScreen(
                             color = if (active) colors.accentSoft else colors.surfaceAlt,
                             shape = RoundedCornerShape(Radii.input),
                             border = BorderStroke(1.dp, if (active) colors.accent else colors.border),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_profile_${item.id}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(Spacing.md),
@@ -274,7 +339,9 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { showAddProfileDialog = true },
                             shape = RoundedCornerShape(Radii.pill),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_add_profile_button")
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -283,7 +350,9 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = onDuplicateProfile,
                             shape = RoundedCornerShape(Radii.pill),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_duplicate_profile_button")
                         ) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -292,7 +361,9 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = { showJsonDialog = true },
                             shape = RoundedCornerShape(Radii.pill),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_import_profile_button")
                         ) {
                             Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
@@ -307,19 +378,26 @@ fun SettingsScreen(
                         OutlinedButton(
                             onClick = onOpenEditAll,
                             shape = RoundedCornerShape(Radii.pill),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_edit_all_button")
                         ) {
                             Text("Edit All", color = colors.text)
                         }
                         OutlinedButton(
                             onClick = { showJsonDialog = true },
                             shape = RoundedCornerShape(Radii.pill),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_import_export_button")
                         ) {
                             Text("Import / Export", color = colors.text)
                         }
                     }
-                    TextButton(onClick = onResetButtons) {
+                    TextButton(
+                        onClick = onResetButtons,
+                        modifier = Modifier.testTag("settings_reset_buttons")
+                    ) {
                         Text("Reset buttons to Mercusys defaults", color = colors.danger)
                     }
                 }
@@ -342,7 +420,8 @@ fun SettingsScreen(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = colors.accentSoft,
                                     selectedLabelColor = colors.onAccentSoft
-                                )
+                                ),
+                                modifier = Modifier.testTag("settings_theme_${mode.name.lowercase()}")
                             )
                         }
                     }
@@ -353,7 +432,13 @@ fun SettingsScreen(
                             val selected = uiState.settings.accentPreset == preset
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.clickable { onSetAccentPreset(preset) }
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(Radii.input))
+                                    .clickable { onSetAccentPreset(preset) }
+                                    .padding(horizontal = Spacing.xs, vertical = Spacing.xs)
+                                    .testTag("settings_accent_${preset.name.lowercase()}")
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -383,7 +468,8 @@ fun SettingsScreen(
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = colors.accentSoft,
                                     selectedLabelColor = colors.onAccentSoft
-                                )
+                                ),
+                                modifier = Modifier.testTag("settings_tilesize_${size.name.lowercase()}")
                             )
                         }
                     }
@@ -392,7 +478,8 @@ fun SettingsScreen(
                         title = "Haptic feedback",
                         subtitle = "Subtle tactile confirmation on tile tap & completion",
                         checked = uiState.settings.hapticsEnabled,
-                        onCheckedChange = onToggleHaptics
+                        onCheckedChange = onToggleHaptics,
+                        testTag = "settings_haptics_switch"
                     )
                     SettingsSwitchRow(
                         title = "Reduce motion",
@@ -408,7 +495,7 @@ fun SettingsScreen(
                     SettingsSwitchRow(
                         title = "Biometric App lock",
                         subtitle = if (canUseBiometrics) {
-                            "Require fingerprint, face, or device PIN on launch"
+                            "Require fingerprint, face, or device PIN on every launch"
                         } else {
                             "Device lock screen or biometrics recommended"
                         },
@@ -423,8 +510,22 @@ fun SettingsScreen(
                         title = "Remember credentials",
                         subtitle = "Off by default · Stores login in Keystore-backed EncryptedSharedPreferences",
                         checked = uiState.settings.rememberCredentials,
-                        onCheckedChange = onToggleRememberCredentials
+                        onCheckedChange = onToggleRememberCredentials,
+                        testTag = "settings_remember_credentials_switch"
                     )
+                    if (uiState.pinnedCertCount > 0) {
+                        OutlinedButton(
+                            onClick = onClearPinnedCerts,
+                            shape = RoundedCornerShape(Radii.pill),
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.testTag("settings_clear_pins_button")
+                        ) {
+                            Text(
+                                text = "Reset pinned router certificates (${uiState.pinnedCertCount})",
+                                color = colors.text
+                            )
+                        }
+                    }
                     OutlinedButton(
                         onClick = { showClearConfirm = true },
                         shape = RoundedCornerShape(Radii.pill),
@@ -482,7 +583,7 @@ fun SettingsScreen(
     }
 
     if (showJsonDialog) {
-        var jsonText by remember { mutableStateOf(onExportJson()) }
+        var jsonText by remember(showJsonDialog, uiState.profiles) { mutableStateOf(onExportJson()) }
         var parseError by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showJsonDialog = false },
@@ -503,9 +604,12 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (parseError) {
-                        Text("Invalid router profile JSON array.", style = Mr10Type.Caption, color = colors.danger)
+                        Text("Invalid router profile JSON.", style = Mr10Type.Caption, color = colors.danger)
                     }
-                    TextButton(onClick = { clipboard.setText(AnnotatedString(jsonText)) }) {
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(jsonText))
+                        onNotifyMessage("Profiles JSON copied to clipboard")
+                    }) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Copy JSON to clipboard", color = colors.accent)

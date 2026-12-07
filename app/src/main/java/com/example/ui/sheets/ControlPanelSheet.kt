@@ -100,6 +100,7 @@ fun ControlPanelSheet(
     uiState: RouterUiState,
     effectiveBaseUrl: String,
     onDismiss: () -> Unit,
+    onDismissToast: () -> Unit,
     onSelectProfile: (String) -> Unit,
     onExecuteButton: (ControlButtonConfig) -> Unit,
     onEditButton: (ControlButtonConfig) -> Unit,
@@ -224,6 +225,36 @@ fun ControlPanelSheet(
                     style = Mr10Type.Caption,
                     color = colors.textMuted
                 )
+            }
+
+            // Inline toast banner inside ModalBottomSheet window
+            uiState.snackbarMessage?.let { toastMsg ->
+                LaunchedEffect(toastMsg) {
+                    delay(3200L)
+                    onDismissToast()
+                }
+                Surface(
+                    color = colors.surface,
+                    shape = RoundedCornerShape(Radii.input),
+                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = toastMsg,
+                            style = Mr10Type.Caption,
+                            color = colors.text,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onDismissToast) {
+                            Text("OK", color = colors.accent)
+                        }
+                    }
+                }
             }
 
             // 3-column (4 on tablets) staggered tile grid

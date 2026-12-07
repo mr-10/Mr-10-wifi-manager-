@@ -16,12 +16,18 @@ class GatewayDetector(private val context: Context) {
 
     fun detectGateway(): GatewayInfo {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val activeNetwork = cm?.activeNetwork
-        val capabilities = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        @Suppress("DEPRECATION")
+        val wifiNetwork = cm?.allNetworks?.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net)
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+        val activeNetwork = wifiNetwork ?: cm?.activeNetwork
+        val capabilities = activeNetwork?.let { cm?.getNetworkCapabilities(it) }
         val isWifi = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
 
-        // 1. Primary: ConnectivityManager.getLinkProperties(activeNetwork) default route IPv4 gateway
-        val linkProps = activeNetwork?.let { cm.getLinkProperties(it) }
+        // 1. Primary: ConnectivityManager.getLinkProperties(wifiOrActiveNetwork) default route IPv4 gateway
+        val linkProps = activeNetwork?.let { cm?.getLinkProperties(it) }
         val linkGateway = linkProps?.routes
             ?.firstOrNull { route -> route.isDefaultRoute && route.gateway is Inet4Address }
             ?.gateway

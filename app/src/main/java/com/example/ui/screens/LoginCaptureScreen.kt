@@ -1,10 +1,8 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
-import android.content.Intent
 import android.net.Uri
 import android.net.http.SslError
-import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -62,7 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -88,14 +85,16 @@ fun LoginCaptureScreen(
     loginPortalUrl: String,
     onLoginClick: (username: String, password: String) -> Unit,
     onWebViewSessionCaptured: (url: String?, username: String, password: String) -> Unit,
+    onVerifyLocalSslCert: (host: String, cert: java.security.cert.X509Certificate?) -> Boolean,
     onRedetectGateway: () -> Unit,
+    onSwitchToMercusys: () -> Unit,
     onRequestWifiPermission: () -> Unit,
     onToggleRememberCredentials: (Boolean) -> Unit,
     onContinueOfflinePreview: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit
 ) {
     val colors = LocalMr10Colors.current
-    val context = LocalContext.current
 
     var username by remember(uiState.savedCredentials.username) {
         mutableStateOf(uiState.savedCredentials.username.ifBlank { "admin" })
@@ -217,6 +216,48 @@ fun LoginCaptureScreen(
                 }
             }
 
+            // Subnet mismatch warning
+            uiState.subnetMismatchWarning?.let { warning ->
+                Surface(
+                    color = colors.warningSoft,
+                    shape = RoundedCornerShape(Radii.tile),
+                    border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(Spacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = colors.warning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(Spacing.sm))
+                            Text(
+                                text = "Wrong router subnet",
+                                style = Mr10Type.Section,
+                                color = colors.text
+                            )
+                        }
+                        Text(
+                            text = warning,
+                            style = Mr10Type.Caption,
+                            color = colors.textMuted
+                        )
+                        if (uiState.activeProfileId != "mercusys_mwlogin" &&
+                            uiState.profiles.any { it.id == "mercusys_mwlogin" }
+                        ) {
+                            TextButton(onClick = onSwitchToMercusys) {
+                                Text("Switch to Mercusys (mwlogin.net)", color = colors.accent)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (!uiState.hasWifiPermission) {
                 Surface(
                     color = colors.warningSoft,
@@ -269,7 +310,7 @@ fun LoginCaptureScreen(
                         color = colors.text
                     )
                     Text(
-                        text = "Credentials stay encrypted on this device. Captures session cookies and token t=${uiState.activeProfile.sessionToken.ifBlank { "fd808fd1" }} for native OkHttp control.",
+                        text = "Credentials stay encrypted on this device. Captures session cookies and token dynamically for native OkHttp control.",
                         style = Mr10Type.Body,
                         color = colors.textMuted
                     )
@@ -404,7 +445,7 @@ fun LoginCaptureScreen(
                 }
             }
 
-            // Friendly error checklist if router was unreachable
+            // Distinct Auth error card vs Network Unreachable checklist
             AnimatedVisibility(visible = uiState.loginError != null) {
                 Surface(
                     color = colors.dangerSoft,
@@ -416,6 +457,7 @@ fun LoginCaptureScreen(
                         modifier = Modifier.padding(Spacing.lg),
                         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                     ) {
+                        val isUnreachable = uiState.loginErrorIsUnreachable
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Rounded.WarningAmber,
@@ -425,26 +467,32 @@ fun LoginCaptureScreen(
                             )
                             Spacer(modifier = Modifier.width(Spacing.sm))
                             Text(
-                                text = stringResource(R.string.err_unreachable_title),
+                                text = if (isUnreachable) {
+                                    stringResource(R.string.err_unreachable_title)
+                                } else {
+                                    stringResource(R.string.err_auth_title)
+                                },
                                 style = Mr10Type.Section,
                                 color = colors.text
                             )
                         }
-                        Text(
-                            text = stringResource(R.string.err_unreachable_check_1),
-                            style = Mr10Type.Caption,
-                            color = colors.text
-                        )
-                        Text(
-                            text = stringResource(R.string.err_unreachable_check_2),
-                            style = Mr10Type.Caption,
-                            color = colors.text
-                        )
-                        Text(
-                            text = stringResource(R.string.err_unreachable_check_3),
-                            style = Mr10Type.Caption,
-                            color = colors.text
-                        )
+                        if (isUnreachable) {
+                            Text(
+                                text = stringResource(R.string.err_unreachable_check_1),
+                                style = Mr10Type.Caption,
+                                color = colors.text
+                            )
+                            Text(
+                                text = stringResource(R.string.err_unreachable_check_2),
+                                style = Mr10Type.Caption,
+                                color = colors.text
+                            )
+                            Text(
+                                text = stringResource(R.string.err_unreachable_check_3),
+                                style = Mr10Type.Caption,
+                                color = colors.text
+                            )
+                        }
                         uiState.loginError?.let { detail ->
                             Text(
                                 text = detail,
@@ -470,21 +518,21 @@ fun LoginCaptureScreen(
                             ) {
                                 Text(stringResource(R.string.action_change_url), color = colors.text)
                             }
-                            OutlinedButton(
-                                onClick = {
-                                    context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
-                                },
-                                shape = RoundedCornerShape(Radii.pill),
-                                border = BorderStroke(1.dp, colors.border)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Wifi,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = colors.text
-                                )
-                                Spacer(modifier = Modifier.width(Spacing.xs))
-                                Text("Wi-Fi", color = colors.text)
+                            if (isUnreachable) {
+                                OutlinedButton(
+                                    onClick = onOpenWifiSettings,
+                                    shape = RoundedCornerShape(Radii.pill),
+                                    border = BorderStroke(1.dp, colors.border)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Wifi,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = colors.text
+                                    )
+                                    Spacer(modifier = Modifier.width(Spacing.xs))
+                                    Text("Wi-Fi", color = colors.text)
+                                }
                             }
                         }
                     }
@@ -533,6 +581,14 @@ fun LoginCaptureScreen(
                                     settings.domStorageEnabled = true
                                     webChromeClient = WebChromeClient()
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val target = request?.url?.toString().orEmpty()
+                                            return !LocalNetworkPolicy.isUrlAllowedForRouterTraffic(target)
+                                        }
+
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
                                             webPortalStatus = "Loaded: ${url ?: loginPortalUrl}"
@@ -547,12 +603,19 @@ fun LoginCaptureScreen(
                                             handler: SslErrorHandler?,
                                             error: SslError?
                                         ) {
-                                            val host = runCatching { Uri.parse(error?.url).host }.getOrNull()
+                                            val host = runCatching { Uri.parse(error?.url).host }.getOrNull().orEmpty()
+                                            val cert = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                                error?.certificate?.x509Certificate
+                                            } else {
+                                                null
+                                            }
                                             if (uiState.activeProfile.allowSelfSignedLocalHttps &&
-                                                LocalNetworkPolicy.isLocalRouterHost(host)
+                                                LocalNetworkPolicy.isLocalRouterHost(host) &&
+                                                onVerifyLocalSslCert(host, cert)
                                             ) {
                                                 handler?.proceed()
                                             } else {
+                                                webPortalStatus = "Blocked untrusted or changed certificate for $host"
                                                 handler?.cancel()
                                             }
                                         }
@@ -564,11 +627,16 @@ fun LoginCaptureScreen(
                                         ) {
                                             super.onReceivedError(view, request, error)
                                             if (request?.isForMainFrame == true) {
-                                                webPortalStatus = "Router portal unreachable (${error?.description ?: "offline"})"
+                                                webPortalStatus = "Router portal error (${error?.description ?: "offline"})"
                                             }
                                         }
                                     }
                                     loadUrl(loginPortalUrl)
+                                }
+                            },
+                            update = { webView ->
+                                if (webView.url == null) {
+                                    webView.loadUrl(loginPortalUrl)
                                 }
                             },
                             modifier = Modifier

@@ -96,7 +96,7 @@ fun EditButtonSheet(
     var iconQuery by remember { mutableStateOf("") }
     var swatchKey by remember(initialButton) { mutableStateOf(initialButton?.swatchKey ?: "clay") }
     var method by remember(initialButton) { mutableStateOf(initialButton?.method ?: HttpMethod.GET) }
-    var endpoint by remember(initialButton) { mutableStateOf(initialButton?.endpoint ?: "/webpages/index.html?t=fd808fd1") }
+    var endpoint by remember(initialButton) { mutableStateOf(initialButton?.endpoint ?: "/webpages/index.html") }
     var body by remember(initialButton) { mutableStateOf(initialButton?.body ?: "") }
     var authType by remember(initialButton) { mutableStateOf(initialButton?.authType ?: AuthType.COOKIE) }
     var confirmRequired by remember(initialButton) { mutableStateOf(initialButton?.confirmRequired ?: false) }
@@ -115,9 +115,14 @@ fun EditButtonSheet(
     var testResult by remember { mutableStateOf<HttpExecutionResult?>(null) }
     var testExpanded by remember { mutableStateOf(true) }
 
-    val isJsonValid = remember(body) {
+    val contentTypeHeader = headerEntries.firstOrNull {
+        it.first.trim().equals("Content-Type", ignoreCase = true)
+    }?.second?.trim().orEmpty()
+    val expectsJson = contentTypeHeader.isBlank() || contentTypeHeader.contains("json", ignoreCase = true)
+
+    val isBodyValid = remember(body, expectsJson) {
         val trimmed = body.trim()
-        if (trimmed.isEmpty()) true
+        if (trimmed.isEmpty() || !expectsJson) true
         else runCatching {
             if (trimmed.startsWith("{")) JSONObject(trimmed) else JSONArray(trimmed)
             true
@@ -348,12 +353,20 @@ fun EditButtonSheet(
                 }
             }
 
-            // JSON-validated Body
+            // Body (JSON-validated when Content-Type is JSON)
             OutlinedTextField(
                 value = body,
                 onValueChange = { body = it },
-                label = { Text(if (isJsonValid) "JSON Body (Valid)" else "JSON Body (Invalid JSON)") },
-                isError = !isJsonValid,
+                label = {
+                    Text(
+                        when {
+                            !expectsJson -> "Request Body"
+                            isBodyValid -> "JSON Body (Valid)"
+                            else -> "JSON Body (Invalid JSON)"
+                        }
+                    )
+                },
+                isError = !isBodyValid,
                 textStyle = Mr10Type.Code,
                 minLines = 3,
                 maxLines = 6,
@@ -519,7 +532,7 @@ fun EditButtonSheet(
 
                 Button(
                     onClick = { onSaveButton(buildDraft()) },
-                    enabled = isJsonValid,
+                    enabled = isBodyValid,
                     shape = RoundedCornerShape(Radii.pill),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.accent,

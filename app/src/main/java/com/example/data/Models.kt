@@ -80,11 +80,12 @@ data class RouterProfile(
     val name: String,
     val vendor: String = "Generic",
     val baseUrl: String,
-    val loginPath: String = "/webpages/login.html",
-    val postLoginPath: String = "/webpages/index.html?t=fd808fd1",
-    val sessionToken: String = "fd808fd1",
+    val loginPath: String = "/",
+    val postLoginPath: String = "/webpages/index.html",
+    val sessionToken: String = "",
     val allowSelfSignedLocalHttps: Boolean = true,
     val bindDetectedGateway: Boolean = true,
+    val hasManualBaseUrl: Boolean = false,
     val buttons: List<ControlButtonConfig> = emptyList()
 )
 
@@ -110,7 +111,7 @@ data class SavedCredentials(
 data class CapturedSession(
     val gatewayUrl: String = "https://mwlogin.net",
     val cookiesHeader: String = "",
-    val token: String = "fd808fd1",
+    val token: String = "",
     val username: String = "admin",
     val capturedAtEpochMs: Long = 0L,
     val isAuthenticated: Boolean = false
@@ -254,6 +255,7 @@ data class HttpExecutionResult(
     val responseHeaders: Map<String, String> = emptyMap(),
     val errorMessage: String? = null,
     val sessionExpired: Boolean = false,
+    val isWrongPassword: Boolean = false,
     val isUnreachable: Boolean = false
 )
 

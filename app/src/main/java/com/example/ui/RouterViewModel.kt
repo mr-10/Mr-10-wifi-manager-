@@ -6,7 +6,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccentPreset
 import com.example.data.AppSettings
-import com.example.data.AuthType
 import com.example.data.BlockedMacEntry
 import com.example.data.CapturedSession
 import com.example.data.ControlButtonConfig
@@ -29,6 +28,7 @@ import com.example.network.GatewayDetector
 import com.example.network.LocalNetworkPolicy
 import com.example.network.RouterDataParser
 import com.example.network.RouterHttpClient
+import com.example.network.TofuLocalTrustManager
 import com.example.security.EncryptedRouterStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.security.cert.X509Certificate
 import java.util.UUID
 
 enum class ConnectionHealth {
@@ -64,13 +65,15 @@ data class RouterUiState(
     val isSyncing: Boolean = false,
     val isLoggingIn: Boolean = false,
     val loginError: String? = null,
+    val loginErrorIsUnreachable: Boolean = false,
     val tileStates: Map<String, TileExecutionState> = emptyMap(),
     val tileStillWorkingIds: Set<String> = emptySet(),
     val lastHttpResult: HttpExecutionResult? = null,
     val resultDialogContent: Pair<String, HttpExecutionResult>? = null,
     val snackbarMessage: String? = null,
     val undoButtonsBackup: List<ControlButtonConfig>? = null,
-    val controlsPulseNonce: Int = 0
+    val controlsPulseNonce: Int = 0,
+    val pinnedCertCount: Int = 0
 ) {
     val activeProfile: RouterProfile
         get() = profiles.firstOrNull { it.id == activeProfileId }
@@ -78,20 +81,34 @@ data class RouterUiState(
             ?: RouterProfile(
                 id = "mercusys_mwlogin",
                 name = "Mercusys (mwlogin.net)",
-                baseUrl = "https://mwlogin.net"
+                vendor = "Mercusys",
+                baseUrl = "https://mwlogin.net",
+                loginPath = "/",
+                postLoginPath = "/webpages/index.html"
             )
+
+    val subnetMismatchWarning: String?
+        get() {
+            val gwIp = gatewayInfo.gatewayIp ?: return null
+            return if (LocalNetworkPolicy.areOnDifferentSubnets(activeProfile.baseUrl, gwIp)) {
+                "Subnet mismatch: ${activeProfile.name} points to ${activeProfile.baseUrl}, which is on a different subnet from your detected Wi-Fi gateway ($gwIp)."
+            } else {
+                null
+            }
+        }
 }
 
 class RouterViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = EncryptedRouterStore(application.applicationContext)
     private val gatewayDetector = GatewayDetector(application.applicationContext)
-    private val httpClient = RouterHttpClient()
+    private val httpClient = RouterHttpClient(pinStore = store)
 
     private val _uiState = MutableStateFlow(RouterUiState())
     val uiState: StateFlow<RouterUiState> = _uiState.asStateFlow()
 
     private val stillWorkingJobs = mutableMapOf<String, Job>()
+    private var inMemoryCredentials: SavedCredentials? = null
 
     init {
         loadInitialState()
@@ -100,9 +117,9 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     private fun loadInitialState() {
         val settings = store.getSettings()
         val profiles = store.getProfiles()
-        val activeId = store.getActiveProfileId()
         val session = store.getCapturedSession()
         val savedCreds = if (settings.rememberCredentials) store.getSavedCredentials() else SavedCredentials()
+        inMemoryCredentials = savedCreds.takeIf { it.password.isNotBlank() }
         val snapshot = store.getSnapshot()
         val hasPerm = gatewayDetector.hasWifiInspectionPermissions()
         val detected = gatewayDetector.detectGateway()
@@ -110,6 +127,12 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         if (detected.gatewayIp != null) {
             store.saveDetectedGatewayUrl(detected.baseUrl)
         }
+
+        val activeId = resolveAutoSelectedProfileId(
+            profiles = profiles,
+            currentId = store.getActiveProfileId(),
+            gatewayInfo = detected
+        )
 
         _uiState.update {
             it.copy(
@@ -123,6 +146,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 session = session,
                 savedCredentials = savedCreds,
                 snapshot = snapshot,
+                pinnedCertCount = store.getAllPins().size,
                 connectionHealth = when {
                     !detected.isWifiConnected && detected.gatewayIp == null -> ConnectionHealth.LOCAL_PREVIEW
                     session.isAuthenticated -> ConnectionHealth.CONNECTED
@@ -130,6 +154,55 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+    }
+
+    private fun resolveAutoSelectedProfileId(
+        profiles: List<RouterProfile>,
+        currentId: String,
+        gatewayInfo: GatewayInfo
+    ): String {
+        val currentProfile = profiles.firstOrNull { it.id == currentId } ?: profiles.firstOrNull()
+        val gwIp = gatewayInfo.gatewayIp
+        val lastAutoIp = store.getLastAutoGatewayIp()
+        val gatewayChanged = !gwIp.isNullOrBlank() && gwIp != lastAutoIp
+        val firstRunOrAuto = !store.hasUserSelectedProfile()
+        val currentHasSubnetMismatch = currentProfile != null &&
+            LocalNetworkPolicy.areOnDifferentSubnets(currentProfile.baseUrl, gwIp)
+
+        val shouldAutoMatch = (firstRunOrAuto || gatewayChanged || (currentHasSubnetMismatch && currentProfile?.hasManualBaseUrl == false)) &&
+            (currentProfile?.hasManualBaseUrl != true)
+
+        val resolvedId = if (shouldAutoMatch) {
+            val matched = LocalNetworkPolicy.findBestMatchingProfileId(profiles, gatewayInfo) ?: currentId
+            if (matched != currentId) {
+                store.setActiveProfileId(matched)
+            }
+            if (!gwIp.isNullOrBlank()) {
+                store.setLastAutoGatewayIp(gwIp)
+            }
+            matched
+        } else {
+            if (!gwIp.isNullOrBlank() && lastAutoIp == null) {
+                store.setLastAutoGatewayIp(gwIp)
+            }
+            currentId
+        }
+        return resolvedId
+    }
+
+    private fun activeCredentials(): SavedCredentials {
+        val state = _uiState.value
+        val inMem = inMemoryCredentials
+        if (inMem != null && inMem.password.isNotBlank()) return inMem
+        if (state.savedCredentials.password.isNotBlank()) return state.savedCredentials
+        val stored = store.getSavedCredentials()
+        if (stored.password.isNotBlank()) return stored
+        return SavedCredentials(username = state.session.username.ifBlank { "admin" }, password = "")
+    }
+
+    private fun detectedGatewayBaseUrl(): String? {
+        return _uiState.value.gatewayInfo.gatewayIp?.let { "http://$it" }
+            ?: store.getDetectedGatewayUrl()
     }
 
     fun dismissSplash() {
@@ -140,6 +213,12 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isBiometricLocked = false) }
     }
 
+    fun lockForBiometricIfEnabled() {
+        if (_uiState.value.settings.appLockEnabled) {
+            _uiState.update { it.copy(isBiometricLocked = true) }
+        }
+    }
+
     fun onPermissionResult(granted: Boolean) {
         store.setPermissionPrompted(true)
         val hasPerm = granted || gatewayDetector.hasWifiInspectionPermissions()
@@ -147,15 +226,22 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         if (detected.gatewayIp != null) {
             store.saveDetectedGatewayUrl(detected.baseUrl)
         }
+        val nextProfileId = resolveAutoSelectedProfileId(
+            profiles = _uiState.value.profiles,
+            currentId = _uiState.value.activeProfileId,
+            gatewayInfo = detected
+        )
         _uiState.update {
+            val nextProfile = it.profiles.firstOrNull { p -> p.id == nextProfileId } ?: it.activeProfile
             it.copy(
                 showPermissionDialog = false,
                 hasWifiPermission = hasPerm,
                 gatewayInfo = detected,
+                activeProfileId = nextProfileId,
                 snackbarMessage = when {
                     !hasPerm -> "Wi-Fi permission not granted — tap Allow anytime to inspect Wi-Fi"
-                    detected.gatewayIp != null -> "Detected gateway ${detected.gatewayIp}"
-                    else -> "Using ${it.activeProfile.baseUrl}"
+                    detected.gatewayIp != null -> "Detected gateway ${detected.gatewayIp} · ${nextProfile.name}"
+                    else -> "Using ${nextProfile.baseUrl}"
                 }
             )
         }
@@ -177,10 +263,16 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         if (detected.gatewayIp != null) {
             store.saveDetectedGatewayUrl(detected.baseUrl)
         }
+        val nextProfileId = resolveAutoSelectedProfileId(
+            profiles = _uiState.value.profiles,
+            currentId = _uiState.value.activeProfileId,
+            gatewayInfo = detected
+        )
         _uiState.update {
             it.copy(
                 hasWifiPermission = hasPerm,
                 gatewayInfo = detected,
+                activeProfileId = nextProfileId,
                 showPermissionDialog = if (hasPerm) false else it.showPermissionDialog
             )
         }
@@ -192,15 +284,22 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         if (detected.gatewayIp != null) {
             store.saveDetectedGatewayUrl(detected.baseUrl)
         }
+        val nextProfileId = resolveAutoSelectedProfileId(
+            profiles = _uiState.value.profiles,
+            currentId = _uiState.value.activeProfileId,
+            gatewayInfo = detected
+        )
         _uiState.update {
+            val nextProfile = it.profiles.firstOrNull { p -> p.id == nextProfileId } ?: it.activeProfile
             it.copy(
                 gatewayInfo = detected,
                 hasWifiPermission = hasPerm,
+                activeProfileId = nextProfileId,
                 showPermissionDialog = !hasPerm,
                 snackbarMessage = when {
                     !hasPerm -> "Allow Wi-Fi permission to detect your router gateway"
-                    detected.gatewayIp != null -> "Gateway detected: ${detected.gatewayIp}"
-                    else -> "No local DHCP gateway found; using ${it.activeProfile.baseUrl}"
+                    detected.gatewayIp != null -> "Gateway detected: ${detected.gatewayIp} · ${nextProfile.name}"
+                    else -> "No local DHCP gateway found; using ${nextProfile.baseUrl}"
                 }
             )
         }
@@ -209,43 +308,47 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun getEffectiveBaseUrl(): String {
         val state = _uiState.value
         val profile = state.activeProfile
-        val detected = state.gatewayInfo.gatewayIp?.let { "http://$it" } ?: store.getDetectedGatewayUrl()
-        return if (profile.bindDetectedGateway && !detected.isNullOrBlank()) {
-            detected
-        } else {
-            profile.baseUrl
-        }
+        return LocalNetworkPolicy.resolveEffectiveBaseUrl(
+            profileBaseUrl = profile.baseUrl,
+            detectedGatewayBaseUrl = detectedGatewayBaseUrl(),
+            bindDetectedGateway = profile.bindDetectedGateway,
+            hasManualBaseUrl = profile.hasManualBaseUrl
+        )
     }
 
     fun getLoginPortalUrl(): String {
         val profile = _uiState.value.activeProfile
         return LocalNetworkPolicy.resolveEndpointUrl(
-            rawEndpoint = profile.loginPath,
+            rawEndpoint = profile.loginPath.ifBlank { "/" },
             profileBaseUrl = profile.baseUrl,
-            detectedGatewayBaseUrl = _uiState.value.gatewayInfo.gatewayIp?.let { "http://$it" },
+            detectedGatewayBaseUrl = detectedGatewayBaseUrl(),
             bindDetectedGateway = profile.bindDetectedGateway,
-            sessionToken = profile.sessionToken
+            sessionToken = "",
+            hasManualBaseUrl = profile.hasManualBaseUrl
         )
     }
 
     fun captureWebViewSession(url: String?, username: String = "admin", password: String = "") {
         val targetUrl = url ?: getEffectiveBaseUrl()
         val cookies = runCatching { CookieManager.getInstance().getCookie(targetUrl).orEmpty() }.getOrDefault("")
-        val parsedToken = RouterDataParser.extractTokenFromUrlOrBody(url, null)
-            ?: _uiState.value.activeProfile.sessionToken.ifBlank { "fd808fd1" }
+        val parsedToken = RouterDataParser.extractTokenFromUrlOrBody(url, null).orEmpty()
+        val cleanUser = username.ifBlank { "admin" }
+        if (password.isNotBlank()) {
+            inMemoryCredentials = SavedCredentials(username = cleanUser, password = password)
+        }
 
         val updatedSession = CapturedSession(
             gatewayUrl = getEffectiveBaseUrl(),
             cookiesHeader = cookies,
             token = parsedToken,
-            username = username.ifBlank { "admin" },
+            username = cleanUser,
             capturedAtEpochMs = System.currentTimeMillis(),
             isAuthenticated = true
         )
         store.saveCapturedSession(updatedSession)
 
         if (_uiState.value.settings.rememberCredentials && password.isNotBlank()) {
-            val creds = SavedCredentials(username = username, password = password)
+            val creds = SavedCredentials(username = cleanUser, password = password)
             store.saveCredentials(creds)
             _uiState.update { it.copy(savedCredentials = creds) }
         }
@@ -255,88 +358,107 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 session = updatedSession,
                 isLoggingIn = false,
                 loginError = null,
+                loginErrorIsUnreachable = false,
                 connectionHealth = ConnectionHealth.CONNECTED,
                 controlsPulseNonce = it.controlsPulseNonce + 1,
-                snackbarMessage = "Session captured (token t=$parsedToken)"
+                snackbarMessage = if (parsedToken.isNotBlank()) {
+                    "Session captured (token t=$parsedToken)"
+                } else {
+                    "Session cookies captured"
+                }
             )
         }
     }
 
     fun attemptNativeLogin(username: String, password: String) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoggingIn = true, loginError = null) }
+            val cleanUser = username.ifBlank { "admin" }
+            val creds = SavedCredentials(username = cleanUser, password = password)
+            if (password.isNotBlank()) {
+                inMemoryCredentials = creds
+            }
+
+            // Always clear expired session token and cookies BEFORE logging in
+            store.clearSessionOnly()
+            _uiState.update {
+                it.copy(
+                    isLoggingIn = true,
+                    loginError = null,
+                    loginErrorIsUnreachable = false,
+                    session = CapturedSession(gatewayUrl = getEffectiveBaseUrl(), username = cleanUser)
+                )
+            }
+
             val profile = _uiState.value.activeProfile
-            val portalUrl = getLoginPortalUrl()
-            val loginBtn = ControlButtonConfig(
-                id = "login_probe",
-                label = "Router Login",
-                method = HttpMethod.GET,
-                endpoint = portalUrl,
-                authType = if (password.isNotBlank()) AuthType.BASIC else AuthType.COOKIE,
-                timeoutSeconds = 6
-            )
-            val result = httpClient.executeButton(
-                button = loginBtn,
+            val detected = detectedGatewayBaseUrl()
+
+            var outcome = httpClient.performLoginAndVerify(
                 profile = profile,
-                detectedGatewayBaseUrl = _uiState.value.gatewayInfo.gatewayIp?.let { "http://$it" },
-                session = _uiState.value.session,
-                credentials = SavedCredentials(username = username, password = password)
+                detectedGatewayBaseUrl = detected,
+                credentials = creds
             )
 
-            if (result.success) {
-                val extractedToken = RouterDataParser.extractTokenFromUrlOrBody(
-                    result.endpointUsed,
-                    result.responseBody
-                ) ?: profile.sessionToken.ifBlank { "fd808fd1" }
-
-                val cookies = httpClient.collectMergedCookies(
-                    result.endpointUsed,
-                    _uiState.value.session.cookiesHeader
+            // If verification/login hit 401/403 (stale gate) and wasn't a clear wrong-password, clear & retry once
+            if (!outcome.success && !outcome.isWrongPassword && outcome.executionResult.sessionExpired) {
+                store.clearSessionOnly()
+                outcome = httpClient.performLoginAndVerify(
+                    profile = profile,
+                    detectedGatewayBaseUrl = detected,
+                    credentials = creds
                 )
+            }
 
-                val newSession = CapturedSession(
-                    gatewayUrl = getEffectiveBaseUrl(),
-                    cookiesHeader = cookies,
-                    token = extractedToken,
-                    username = username.ifBlank { "admin" },
-                    capturedAtEpochMs = System.currentTimeMillis(),
-                    isAuthenticated = true
-                )
+            if (outcome.success && outcome.session != null) {
+                val newSession = outcome.session
                 store.saveCapturedSession(newSession)
 
                 if (_uiState.value.settings.rememberCredentials) {
-                    val creds = SavedCredentials(username = username, password = password)
                     store.saveCredentials(creds)
                     _uiState.update { it.copy(savedCredentials = creds) }
                 }
 
                 val mergedSnapshot = RouterDataParser.mergeResponseIntoSnapshot(
                     _uiState.value.snapshot,
-                    result.endpointUsed,
-                    result.statusCode,
-                    result.responseBody
+                    outcome.executionResult.endpointUsed,
+                    outcome.executionResult.statusCode,
+                    outcome.executionResult.responseBody
                 )
                 store.saveSnapshot(mergedSnapshot)
 
                 _uiState.update {
                     it.copy(
                         isLoggingIn = false,
+                        loginError = null,
+                        loginErrorIsUnreachable = false,
                         session = newSession,
                         snapshot = mergedSnapshot,
+                        pinnedCertCount = store.getAllPins().size,
                         connectionHealth = ConnectionHealth.CONNECTED,
                         controlsPulseNonce = it.controlsPulseNonce + 1,
                         snackbarMessage = "Connected to ${profile.name}"
                     )
                 }
             } else {
+                val res = outcome.executionResult
+                val isAuthFailure = outcome.isWrongPassword || res.isWrongPassword || res.sessionExpired ||
+                    res.statusCode == 401 || res.statusCode == 403
+                val errorText = when {
+                    outcome.isWrongPassword || res.isWrongPassword ->
+                        "Wrong password — check the router admin password."
+                    isAuthFailure ->
+                        res.errorMessage ?: "Session expired or authentication required (HTTP ${res.statusCode.takeIf { it > 0 } ?: 403})."
+                    else ->
+                        res.errorMessage ?: "Could not reach ${getEffectiveBaseUrl()}"
+                }
                 _uiState.update {
                     it.copy(
                         isLoggingIn = false,
-                        loginError = result.errorMessage ?: "Could not reach ${profile.baseUrl}",
-                        connectionHealth = if (result.sessionExpired) {
-                            ConnectionHealth.SESSION_EXPIRED
-                        } else {
+                        loginError = errorText,
+                        loginErrorIsUnreachable = res.isUnreachable && !isAuthFailure,
+                        connectionHealth = if (res.isUnreachable && !isAuthFailure) {
                             ConnectionHealth.UNREACHABLE
+                        } else {
+                            ConnectionHealth.SESSION_EXPIRED
                         }
                     )
                 }
@@ -344,14 +466,69 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Executes an authenticated router request. If the router answers HTTP 401/403
+     * (or returns a login gate), clears the expired token/cookies, performs silent re-login
+     * using Keystore / session credentials + verification request, and retries.
+     * If the retry also returns 403, re-logs in once more before surfacing the auth error.
+     */
+    private suspend fun executeWithAutoRelogin(
+        action: suspend (session: CapturedSession, creds: SavedCredentials) -> HttpExecutionResult
+    ): HttpExecutionResult {
+        val creds = activeCredentials()
+        var result = action(_uiState.value.session, creds)
+        if (result.success || !result.sessionExpired || result.isWrongPassword) {
+            return result
+        }
+
+        // Can't silently re-login if user has no password stored anywhere for basic/form auth
+        val maxReloginAttempts = 2
+        for (attempt in 1..maxReloginAttempts) {
+            store.clearSessionOnly()
+            val clearedSession = _uiState.value.session.copy(
+                token = "",
+                cookiesHeader = "",
+                isAuthenticated = false
+            )
+            _uiState.update { it.copy(session = clearedSession) }
+
+            val loginOutcome = httpClient.performLoginAndVerify(
+                profile = _uiState.value.activeProfile,
+                detectedGatewayBaseUrl = detectedGatewayBaseUrl(),
+                credentials = creds
+            )
+
+            if (!loginOutcome.success || loginOutcome.session == null) {
+                if (loginOutcome.isWrongPassword) {
+                    return loginOutcome.executionResult.copy(
+                        success = false,
+                        isWrongPassword = true,
+                        sessionExpired = true,
+                        isUnreachable = false,
+                        errorMessage = "Wrong password — check the router admin password."
+                    )
+                }
+                return loginOutcome.executionResult
+            }
+
+            store.saveCapturedSession(loginOutcome.session)
+            _uiState.update { it.copy(session = loginOutcome.session) }
+
+            result = action(loginOutcome.session, creds)
+            if (result.success || !result.sessionExpired || result.isWrongPassword) {
+                return result
+            }
+        }
+
+        return result
+    }
+
     fun enterOfflinePreviewSession() {
-        val profile = _uiState.value.activeProfile
-        val token = profile.sessionToken.ifBlank { "fd808fd1" }
         val session = CapturedSession(
             gatewayUrl = getEffectiveBaseUrl(),
             cookiesHeader = _uiState.value.session.cookiesHeader,
-            token = token,
-            username = "admin",
+            token = "",
+            username = _uiState.value.savedCredentials.username.ifBlank { "admin" },
             capturedAtEpochMs = System.currentTimeMillis(),
             isAuthenticated = true
         )
@@ -360,6 +537,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 session = session,
                 loginError = null,
+                loginErrorIsUnreachable = false,
                 connectionHealth = ConnectionHealth.LOCAL_PREVIEW,
                 controlsPulseNonce = it.controlsPulseNonce + 1,
                 snackbarMessage = "Ready in local control mode"
@@ -371,8 +549,10 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         store.clearSessionOnly()
         _uiState.update {
             it.copy(
-                session = CapturedSession(),
-                connectionHealth = ConnectionHealth.SESSION_EXPIRED
+                session = CapturedSession(gatewayUrl = getEffectiveBaseUrl()),
+                connectionHealth = ConnectionHealth.SESSION_EXPIRED,
+                loginError = null,
+                loginErrorIsUnreachable = false
             )
         }
     }
@@ -390,16 +570,18 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             } ?: state.activeProfile.buttons.firstOrNull()
 
             if (matchingBtn != null) {
-                val result = httpClient.executeButton(
-                    button = matchingBtn,
-                    profile = state.activeProfile,
-                    detectedGatewayBaseUrl = state.gatewayInfo.gatewayIp?.let { "http://$it" },
-                    session = state.session,
-                    credentials = state.savedCredentials
-                )
+                val result = executeWithAutoRelogin { session, creds ->
+                    httpClient.executeButton(
+                        button = matchingBtn,
+                        profile = _uiState.value.activeProfile,
+                        detectedGatewayBaseUrl = detectedGatewayBaseUrl(),
+                        session = session,
+                        credentials = creds
+                    )
+                }
                 if (result.success) {
                     val updatedSnapshot = RouterDataParser.mergeResponseIntoSnapshot(
-                        state.snapshot,
+                        _uiState.value.snapshot,
                         result.endpointUsed,
                         result.statusCode,
                         result.responseBody
@@ -420,11 +602,11 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                             isSyncing = false,
                             lastHttpResult = result,
                             connectionHealth = when {
-                                result.sessionExpired -> ConnectionHealth.SESSION_EXPIRED
+                                result.isWrongPassword || result.sessionExpired -> ConnectionHealth.SESSION_EXPIRED
                                 result.isUnreachable -> ConnectionHealth.UNREACHABLE
                                 else -> it.connectionHealth
                             },
-                            snackbarMessage = result.errorMessage ?: "Sync could not reach router"
+                            snackbarMessage = result.errorMessage ?: "Sync failed"
                         )
                     }
                 }
@@ -454,21 +636,23 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
             val state = _uiState.value
             val nextToggle = if (button.toggleable) !button.isToggledOn else button.isToggledOn
-            val effectiveButton = if (button.toggleable && button.sectionKey == "wireless") {
+            val effectiveButton = if (button.toggleable && button.sectionKey == RouterSection.WIRELESS.key) {
                 button.copy(body = """{"band":"${state.snapshot.wireless.bandMode.name}","broadcast":${state.snapshot.wireless.broadcastSsid},"enabled":$nextToggle}""")
-            } else if (button.toggleable && button.sectionKey == "parent_control") {
+            } else if (button.toggleable && button.sectionKey == RouterSection.PARENT_CONTROL.key) {
                 button.copy(body = """{"enabled":$nextToggle,"pauseAt":"${state.snapshot.parentControl.pauseAt}","resumeAt":"${state.snapshot.parentControl.resumeAt}","safeSearch":${state.snapshot.parentControl.safeSearchEnabled}}""")
             } else {
                 button
             }
 
-            val result = httpClient.executeButton(
-                button = effectiveButton,
-                profile = state.activeProfile,
-                detectedGatewayBaseUrl = state.gatewayInfo.gatewayIp?.let { "http://$it" },
-                session = state.session,
-                credentials = state.savedCredentials
-            )
+            val result = executeWithAutoRelogin { session, creds ->
+                httpClient.executeButton(
+                    button = effectiveButton,
+                    profile = _uiState.value.activeProfile,
+                    detectedGatewayBaseUrl = detectedGatewayBaseUrl(),
+                    session = session,
+                    credentials = creds
+                )
+            }
 
             stillWorkingJobs[button.id]?.cancel()
 
@@ -481,12 +665,17 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 if (button.toggleable) {
                     updateButtonToggleState(button.id, nextToggle)
                 }
-                val merged = RouterDataParser.mergeResponseIntoSnapshot(
+                var merged = RouterDataParser.mergeResponseIntoSnapshot(
                     _uiState.value.snapshot,
                     result.endpointUsed,
                     result.statusCode,
                     result.responseBody
                 )
+                if (button.toggleable && button.sectionKey == RouterSection.WIRELESS.key) {
+                    merged = merged.copy(wireless = merged.wireless.copy(wifiEnabled = nextToggle))
+                } else if (button.toggleable && button.sectionKey == RouterSection.PARENT_CONTROL.key) {
+                    merged = merged.copy(parentControl = merged.parentControl.copy(enabled = nextToggle))
+                }
                 store.saveSnapshot(merged)
 
                 _uiState.update {
@@ -513,7 +702,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         lastHttpResult = result,
                         connectionHealth = when {
-                            result.sessionExpired -> ConnectionHealth.SESSION_EXPIRED
+                            result.isWrongPassword || result.sessionExpired -> ConnectionHealth.SESSION_EXPIRED
                             result.isUnreachable -> ConnectionHealth.UNREACHABLE
                             else -> it.connectionHealth
                         },
@@ -548,14 +737,15 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     suspend fun testButtonDirect(button: ControlButtonConfig): HttpExecutionResult {
-        val state = _uiState.value
-        return httpClient.executeButton(
-            button = button,
-            profile = state.activeProfile,
-            detectedGatewayBaseUrl = state.gatewayInfo.gatewayIp?.let { "http://$it" },
-            session = state.session,
-            credentials = state.savedCredentials
-        )
+        return executeWithAutoRelogin { session, creds ->
+            httpClient.executeButton(
+                button = button,
+                profile = _uiState.value.activeProfile,
+                detectedGatewayBaseUrl = detectedGatewayBaseUrl(),
+                session = session,
+                credentials = creds
+            )
+        }
     }
 
     private fun updateButtonToggleState(buttonId: String, toggledOn: Boolean) {
@@ -576,7 +766,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     id = "blk_action",
                     label = "Blacklist",
                     method = HttpMethod.POST,
-                    endpoint = "${getEffectiveBaseUrl()}/webpages/index.html?t=${_uiState.value.session.token}#accessControl"
+                    endpoint = "${getEffectiveBaseUrl()}/webpages/index.html#accessControl"
                 )
             val reqBtn = blacklistBtn.copy(
                 method = HttpMethod.POST,
@@ -623,7 +813,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             val blacklistBtn = _uiState.value.activeProfile.buttons
                 .firstOrNull { it.sectionKey == RouterSection.BLACKLIST.key }
             val endpoint = blacklistBtn?.endpoint
-                ?: "${getEffectiveBaseUrl()}/webpages/index.html?t=${_uiState.value.session.token}#accessControl"
+                ?: "${getEffectiveBaseUrl()}/webpages/index.html#accessControl"
             val result = testButtonDirect(
                 ControlButtonConfig(
                     id = "add_mac",
@@ -646,7 +836,11 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     snapshot = nextSnap,
                     lastHttpResult = result,
-                    snackbarMessage = "Added $normalized to Blacklist"
+                    snackbarMessage = if (result.success) {
+                        "Added $normalized to Blacklist"
+                    } else {
+                        "Saved $normalized locally (${result.errorMessage ?: "offline"})"
+                    }
                 )
             }
         }
@@ -657,7 +851,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             val blacklistBtn = _uiState.value.activeProfile.buttons
                 .firstOrNull { it.sectionKey == RouterSection.BLACKLIST.key }
             val endpoint = blacklistBtn?.endpoint
-                ?: "${getEffectiveBaseUrl()}/webpages/index.html?t=${_uiState.value.session.token}#accessControl"
+                ?: "${getEffectiveBaseUrl()}/webpages/index.html#accessControl"
             val result = testButtonDirect(
                 ControlButtonConfig(
                     id = "allow_mac",
@@ -676,7 +870,11 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     snapshot = nextSnap,
                     lastHttpResult = result,
-                    snackbarMessage = "Allowed ${entry.macAddress}"
+                    snackbarMessage = if (result.success) {
+                        "Allowed ${entry.macAddress}"
+                    } else {
+                        "Removed ${entry.macAddress} locally (${result.errorMessage ?: "offline"})"
+                    }
                 )
             }
         }
@@ -687,7 +885,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             val internetBtn = _uiState.value.activeProfile.buttons
                 .firstOrNull { it.sectionKey == RouterSection.INTERNET.key }
             val endpoint = internetBtn?.endpoint
-                ?: "${getEffectiveBaseUrl()}/webpages/index.html?t=${_uiState.value.session.token}#internetBasic"
+                ?: "${getEffectiveBaseUrl()}/webpages/index.html#internetBasic"
             val result = testButtonDirect(
                 ControlButtonConfig(
                     id = "save_wan",
@@ -714,7 +912,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             val wirelessBtn = _uiState.value.activeProfile.buttons
                 .firstOrNull { it.sectionKey == RouterSection.WIRELESS.key }
             val endpoint = wirelessBtn?.endpoint
-                ?: "${getEffectiveBaseUrl()}/webpages/index.html?t=${_uiState.value.session.token}#wirelessBasic"
+                ?: "${getEffectiveBaseUrl()}/webpages/index.html#wirelessBasic"
             val result = testButtonDirect(
                 ControlButtonConfig(
                     id = "save_wl",
@@ -742,7 +940,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
             val pcBtn = _uiState.value.activeProfile.buttons
                 .firstOrNull { it.sectionKey == RouterSection.PARENT_CONTROL.key }
             val endpoint = pcBtn?.endpoint
-                ?: "${getEffectiveBaseUrl()}/webpages/index.html?t=${_uiState.value.session.token}#parentalControls"
+                ?: "${getEffectiveBaseUrl()}/webpages/index.html#parentalControls"
             val result = testButtonDirect(
                 ControlButtonConfig(
                     id = "save_pc",
@@ -825,11 +1023,76 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     // Profiles & Settings
     fun selectProfile(profileId: String) {
         store.setActiveProfileId(profileId)
+        store.setUserSelectedProfile(true)
+        var profiles = _uiState.value.profiles
+        if (profileId == "mercusys_mwlogin") {
+            profiles = profiles.map { p ->
+                if (p.id == "mercusys_mwlogin" && !p.hasManualBaseUrl) {
+                    p.copy(
+                        baseUrl = "https://mwlogin.net",
+                        loginPath = if (p.loginPath == "/webpages/login.html") "/" else p.loginPath
+                    )
+                } else {
+                    p
+                }
+            }
+            store.saveProfiles(profiles)
+        }
         _uiState.update {
             it.copy(
+                profiles = profiles,
                 activeProfileId = profileId,
-                snackbarMessage = "Active router: ${it.profiles.firstOrNull { p -> p.id == profileId }?.name ?: profileId}"
+                loginError = null,
+                loginErrorIsUnreachable = false,
+                snackbarMessage = "Active router: ${profiles.firstOrNull { p -> p.id == profileId }?.name ?: profileId}"
             )
+        }
+    }
+
+    fun saveConnectionPaths(baseUrlRaw: String, loginPathRaw: String, postLoginPathRaw: String) {
+        val profile = _uiState.value.activeProfile
+        val normalizedBase = LocalNetworkPolicy.normalizeBaseUrl(baseUrlRaw)
+        if (normalizedBase.isBlank() || !LocalNetworkPolicy.isUrlAllowedForRouterTraffic(normalizedBase)) {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "Enter a valid local URL (localhost, mwlogin.net, 192.168.x.x, 10.x.x.x, or 172.16-31.x.x)"
+                )
+            }
+            return
+        }
+
+        val cleanLoginPath = loginPathRaw.trim().ifBlank { "/" }
+        val cleanPostPath = postLoginPathRaw.trim().ifBlank { "/" }
+        val isDefaultMercusysHost = profile.id == "mercusys_mwlogin" &&
+            normalizedBase.equals("https://mwlogin.net", ignoreCase = true)
+
+        val updated = profile.copy(
+            baseUrl = normalizedBase,
+            loginPath = cleanLoginPath,
+            postLoginPath = cleanPostPath,
+            hasManualBaseUrl = !isDefaultMercusysHost
+        )
+        updateActiveProfile(updated)
+        _uiState.update {
+            it.copy(
+                loginError = null,
+                loginErrorIsUnreachable = false,
+                snackbarMessage = "Saved connection target: $normalizedBase"
+            )
+        }
+    }
+
+    fun useDetectedGatewayAsProfileUrl() {
+        val detected = _uiState.value.gatewayInfo.baseUrl
+        val profile = _uiState.value.activeProfile
+        updateActiveProfile(
+            profile.copy(
+                baseUrl = detected,
+                hasManualBaseUrl = true
+            )
+        )
+        _uiState.update {
+            it.copy(snackbarMessage = "Profile Base URL set to $detected")
         }
     }
 
@@ -842,16 +1105,26 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addProfile(name: String, baseUrl: String, vendor: String) {
+        val normalizedUrl = LocalNetworkPolicy.normalizeBaseUrl(baseUrl).ifBlank { "http://192.168.1.1" }
+        if (!LocalNetworkPolicy.isUrlAllowedForRouterTraffic(normalizedUrl)) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Profile URL must be localhost, mwlogin.net, or a local RFC1918 IP")
+            }
+            return
+        }
+        val cleanVendor = vendor.ifBlank { "Custom" }
+        val defaultLogin = if (cleanVendor.contains("TP-Link", ignoreCase = true)) "/webpages/login.html" else "/"
         val newProfile = RouterProfile(
             id = "profile_${UUID.randomUUID().toString().take(8)}",
             name = name.ifBlank { "Custom Router" },
-            vendor = vendor.ifBlank { "Custom" },
-            baseUrl = baseUrl.ifBlank { "http://192.168.1.1" },
-            loginPath = "/webpages/login.html",
+            vendor = cleanVendor,
+            baseUrl = normalizedUrl,
+            loginPath = defaultLogin,
             postLoginPath = "/webpages/index.html",
             sessionToken = "",
             allowSelfSignedLocalHttps = true,
             bindDetectedGateway = true,
+            hasManualBaseUrl = !normalizedUrl.equals("https://mwlogin.net", ignoreCase = true),
             buttons = _uiState.value.activeProfile.buttons.mapIndexed { idx, b ->
                 b.copy(id = "btn_${UUID.randomUUID().toString().take(6)}_$idx")
             }
@@ -859,6 +1132,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         val nextList = _uiState.value.profiles + newProfile
         store.saveProfiles(nextList)
         store.setActiveProfileId(newProfile.id)
+        store.setUserSelectedProfile(true)
         _uiState.update {
             it.copy(
                 profiles = nextList,
@@ -880,6 +1154,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         val nextList = _uiState.value.profiles + copy
         store.saveProfiles(nextList)
         store.setActiveProfileId(copy.id)
+        store.setUserSelectedProfile(true)
         _uiState.update {
             it.copy(
                 profiles = nextList,
@@ -895,10 +1170,13 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun importProfilesJson(rawJson: String): Boolean {
         val imported = store.importProfilesJson(rawJson) ?: return false
-        val merged = (_uiState.value.profiles + imported).distinctBy { it.id }
+        val existingById = _uiState.value.profiles.associateBy { it.id }.toMutableMap()
+        imported.forEach { existingById[it.id] = it }
+        val merged = existingById.values.toList()
         store.saveProfiles(merged)
         val firstId = imported.first().id
         store.setActiveProfileId(firstId)
+        store.setUserSelectedProfile(true)
         _uiState.update {
             it.copy(
                 profiles = merged,
@@ -911,16 +1189,28 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resetButtonsToDefaults() {
         val defaults = store.loadDefaultProfilesFromAssets()
-        val currentId = _uiState.value.activeProfileId
-        val defaultMatch = defaults.firstOrNull { it.id == currentId } ?: defaults.firstOrNull() ?: return
+        val mercusysDefault = defaults.firstOrNull { it.id == "mercusys_mwlogin" }
+            ?: defaults.firstOrNull()
+            ?: return
         val current = _uiState.value.activeProfile
-        updateActiveProfile(current.copy(buttons = defaultMatch.buttons))
-        _uiState.update { it.copy(snackbarMessage = "Control buttons reset to defaults") }
+        updateActiveProfile(current.copy(buttons = mercusysDefault.buttons))
+        _uiState.update { it.copy(snackbarMessage = "Buttons reset to Mercusys defaults") }
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val next = transform(_uiState.value.settings)
         store.saveSettings(next)
+        if (next.rememberCredentials) {
+            val activeCreds = inMemoryCredentials ?: _uiState.value.savedCredentials
+            if (activeCreds.password.isNotBlank() || activeCreds.username.isNotBlank()) {
+                store.saveCredentials(activeCreds)
+                _uiState.update { it.copy(settings = next, savedCredentials = activeCreds) }
+                return
+            }
+        } else {
+            _uiState.update { it.copy(settings = next, savedCredentials = SavedCredentials()) }
+            return
+        }
         _uiState.update { it.copy(settings = next) }
     }
 
@@ -935,16 +1225,45 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun setAccentPreset(preset: AccentPreset) = updateSettings { it.copy(accentPreset = preset) }
     fun setTileSize(size: TileSizePreset) = updateSettings { it.copy(tileSize = size) }
 
+    fun clearPinnedCertificates() {
+        store.clearPins()
+        _uiState.update {
+            it.copy(
+                pinnedCertCount = 0,
+                snackbarMessage = "Pinned router certificates cleared"
+            )
+        }
+    }
+
+    fun verifyLocalWebViewCert(host: String, cert: X509Certificate?): Boolean {
+        if (!LocalNetworkPolicy.isLocalRouterHost(host)) return false
+        if (cert == null) return true
+        return runCatching {
+            TofuLocalTrustManager(host = host, pinStore = store)
+                .checkServerTrusted(arrayOf(cert), "RSA")
+            _uiState.update { it.copy(pinnedCertCount = store.getAllPins().size) }
+            true
+        }.getOrDefault(false)
+    }
+
     fun clearAllSessionAndData() {
+        inMemoryCredentials = null
         store.clearAllSessionAndData()
         loadInitialState()
         _uiState.update {
             it.copy(
                 session = CapturedSession(),
                 savedCredentials = SavedCredentials(),
+                pinnedCertCount = 0,
+                loginError = null,
+                loginErrorIsUnreachable = false,
                 snackbarMessage = "Session and encrypted data cleared"
             )
         }
+    }
+
+    fun showMessage(msg: String) {
+        _uiState.update { it.copy(snackbarMessage = msg) }
     }
 
     fun dismissResultDialog() {

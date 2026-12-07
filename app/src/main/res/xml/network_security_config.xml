@@ -1,39 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <!--
+        Local router gateways use dynamic RFC1918 DHCP IPs (e.g., 192.168.1.123, 192.168.0.1, 10.0.0.1).
+        Cleartext HTTP is permitted at the platform layer so arbitrary detected gateway IPs are not
+        rejected by Android NetworkSecurityPolicy, while LocalNetworkPolicy strictly enforces
+        local-only hosts (localhost, mwlogin.net, RFC1918 IPv4) on every OkHttp & WebView call.
+    -->
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </base-config>
 
-    <!-- Local router hosts and common RFC1918 gateway addresses -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">127.0.0.1</domain>
         <domain includeSubdomains="true">mwlogin.net</domain>
-        <domain includeSubdomains="false">192.168.0.1</domain>
-        <domain includeSubdomains="false">192.168.0.254</domain>
-        <domain includeSubdomains="false">192.168.1.1</domain>
-        <domain includeSubdomains="false">192.168.1.254</domain>
-        <domain includeSubdomains="false">192.168.2.1</domain>
-        <domain includeSubdomains="false">192.168.3.1</domain>
-        <domain includeSubdomains="false">192.168.4.1</domain>
-        <domain includeSubdomains="false">192.168.8.1</domain>
-        <domain includeSubdomains="false">192.168.10.1</domain>
-        <domain includeSubdomains="false">192.168.11.1</domain>
-        <domain includeSubdomains="false">192.168.20.1</domain>
-        <domain includeSubdomains="false">192.168.31.1</domain>
-        <domain includeSubdomains="false">192.168.50.1</domain>
-        <domain includeSubdomains="false">192.168.68.1</domain>
-        <domain includeSubdomains="false">192.168.88.1</domain>
-        <domain includeSubdomains="false">192.168.100.1</domain>
-        <domain includeSubdomains="false">10.0.0.1</domain>
-        <domain includeSubdomains="false">10.0.1.1</domain>
-        <domain includeSubdomains="false">10.1.1.1</domain>
-        <domain includeSubdomains="false">172.16.0.1</domain>
-        <domain includeSubdomains="false">172.16.1.1</domain>
-        <domain includeSubdomains="false">172.20.0.1</domain>
-        <domain includeSubdomains="false">172.31.0.1</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />

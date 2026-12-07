@@ -4,11 +4,12 @@
     "name": "Mercusys (mwlogin.net)",
     "vendor": "Mercusys",
     "baseUrl": "https://mwlogin.net",
-    "loginPath": "/webpages/login.html",
-    "postLoginPath": "/webpages/index.html?t=fd808fd1",
-    "sessionToken": "fd808fd1",
+    "loginPath": "/",
+    "postLoginPath": "/webpages/index.html",
+    "sessionToken": "",
     "allowSelfSignedLocalHttps": true,
     "bindDetectedGateway": true,
+    "hasManualBaseUrl": false,
     "buttons": [
       {
         "id": "btn_devices",
@@ -17,7 +18,7 @@
         "iconKey": "users",
         "swatchKey": "clay",
         "method": "GET",
-        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1",
+        "endpoint": "https://mwlogin.net/webpages/index.html",
         "headers": {
           "Accept": "application/json, text/html, */*"
         },
@@ -37,7 +38,7 @@
         "iconKey": "shield-ban",
         "swatchKey": "danger",
         "method": "POST",
-        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#accessControl",
+        "endpoint": "https://mwlogin.net/webpages/index.html#accessControl",
         "headers": {
           "Content-Type": "application/json"
         },
@@ -57,7 +58,7 @@
         "iconKey": "globe",
         "swatchKey": "ocean",
         "method": "GET",
-        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#internetBasic",
+        "endpoint": "https://mwlogin.net/webpages/index.html#internetBasic",
         "headers": {
           "Accept": "application/json, text/html, */*"
         },
@@ -77,7 +78,7 @@
         "iconKey": "wifi",
         "swatchKey": "sage",
         "method": "POST",
-        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#wirelessBasic",
+        "endpoint": "https://mwlogin.net/webpages/index.html#wirelessBasic",
         "headers": {
           "Content-Type": "application/json"
         },
@@ -97,7 +98,7 @@
         "iconKey": "clock",
         "swatchKey": "dusk",
         "method": "POST",
-        "endpoint": "https://mwlogin.net/webpages/index.html?t=fd808fd1#parentalControls",
+        "endpoint": "https://mwlogin.net/webpages/index.html#parentalControls",
         "headers": {
           "Content-Type": "application/json"
         },
@@ -122,6 +123,7 @@
     "sessionToken": "",
     "allowSelfSignedLocalHttps": true,
     "bindDetectedGateway": true,
+    "hasManualBaseUrl": false,
     "buttons": [
       {
         "id": "tp_devices",
@@ -173,6 +175,7 @@
     "sessionToken": "",
     "allowSelfSignedLocalHttps": true,
     "bindDetectedGateway": true,
+    "hasManualBaseUrl": false,
     "buttons": [
       {
         "id": "gen_status",

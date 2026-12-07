@@ -19,6 +19,8 @@
 
     <!-- Error & empty states -->
     <string name="err_unreachable_title">I can\'t reach your router</string>
+    <string name="err_auth_title">Authentication required</string>
+    <string name="err_wrong_password">Wrong password — check the router admin password.</string>
     <string name="err_unreachable_check_1">1. Confirm your phone is joined to the router\'s Wi-Fi network.</string>
     <string name="err_unreachable_check_2">2. Verify the gateway IP or mwlogin.net address in Settings.</string>
     <string name="err_unreachable_check_3">3. Enable self-signed local HTTPS if your router uses a local cert.</string>
